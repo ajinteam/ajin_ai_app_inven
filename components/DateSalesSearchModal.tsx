@@ -154,27 +154,54 @@ export default function DateSalesSearchModal({
     return list;
   }, [salesOnDate, activeBrand, selectedBuyerFilter]);
 
-  // List all unique buyers (with transaction counts) for the brand under selected period
+  // Count daily buyer orders: unique (date + buyerName) pairs so same buyer on same day = 1,
+  // while repeat purchases on different days each count as 1 order.
+  const countBuyerDayOrders = (list: { item: Item; transaction: Transaction }[]) => {
+    const keys = new Set<string>();
+    list.forEach(({ transaction }, idx) => {
+      const day = getLocalDateString(transaction.date);
+      const buyer = (transaction.customerName || '').trim();
+      if (buyer) {
+        keys.add(`${day}___${buyer}`);
+      } else {
+        keys.add(`${day}___UNNAMED_${transaction.id || idx}`);
+      }
+    });
+    return keys.size;
+  };
+
+  // List all unique buyers (with distinct purchase-day order counts) for the brand under selected period
   const allBuyers = useMemo(() => {
     const baseList = activeBrand === 'ALL'
       ? salesOnDate
       : salesOnDate.filter(
           (sale) => sale.item.category?.toUpperCase() === activeBrand.toUpperCase()
         );
-    const map = new Map<string, { name: string; count: number; qty: number }>();
+    const map = new Map<string, { name: string; days: Set<string>; qty: number }>();
     baseList.forEach((s) => {
       const name = s.transaction.customerName?.trim();
       if (!name) return;
+      const day = getLocalDateString(s.transaction.date);
       const existing = map.get(name);
       if (existing) {
-        existing.count += 1;
+        existing.days.add(day);
         existing.qty += s.transaction.quantity;
       } else {
-        map.set(name, { name, count: 1, qty: s.transaction.quantity });
+        map.set(name, { name, days: new Set([day]), qty: s.transaction.quantity });
       }
     });
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    return Array.from(map.values())
+      .map(({ name, days, qty }) => ({ name, count: days.size, qty }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
   }, [salesOnDate, activeBrand]);
+
+  const periodOrderCount = useMemo(() => {
+    return countBuyerDayOrders(salesOnDate);
+  }, [salesOnDate]);
+
+  const filteredOrderCount = useMemo(() => {
+    return countBuyerDayOrders(filteredSales);
+  }, [filteredSales]);
 
   const periodTotalQuantity = useMemo(() => {
     return salesOnDate.reduce((sum, s) => sum + s.transaction.quantity, 0);
@@ -409,9 +436,9 @@ export default function DateSalesSearchModal({
                   {searchMode === 'day' ? '일별 전체 (동일인 포함)' : searchMode === 'month' ? '월별 전체 (동일인 포함)' : '년별 전체 (동일인 포함)'}
                 </span>
                 <p className="text-sm sm:text-lg font-black text-slate-800 whitespace-nowrap">
-                  {salesOnDate.length.toLocaleString()}건 · {periodTotalQuantity.toLocaleString()} EA{' '}
+                  {periodOrderCount.toLocaleString()}건 · {periodTotalQuantity.toLocaleString()} EA{' '}
                   <span className="text-xs sm:text-sm font-bold text-slate-500">
-                    (구매자 {periodUniqueBuyersCount.toLocaleString()}명)
+                    (실구매자 {periodUniqueBuyersCount.toLocaleString()}명)
                   </span>
                 </p>
               </div>
@@ -421,7 +448,7 @@ export default function DateSalesSearchModal({
                 </span>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <p className="text-sm sm:text-lg font-black text-indigo-600 whitespace-nowrap">
-                    {filteredSales.length.toLocaleString()}건 · {totalQuantity.toLocaleString()} EA ({uniqueBuyersCount}명)
+                    {filteredOrderCount.toLocaleString()}건 · {totalQuantity.toLocaleString()} EA ({uniqueBuyersCount}명)
                   </p>
                   {codeSalesData.length > 0 && (
                     <div className="flex flex-wrap gap-1 items-center ml-2 border-l border-slate-200 pl-3">
@@ -473,7 +500,7 @@ export default function DateSalesSearchModal({
           {selectedBuyerFilter !== 'ALL' && (
             <div className="mb-4 flex items-center gap-2 bg-indigo-50 border border-indigo-100/50 px-4 py-2 rounded-xl animate-fade-in">
               <span className="text-xs font-black text-indigo-800 flex items-center gap-1.5">
-                👤 {selectedBuyerFilter} 구매자의 내역만 조회 중입니다. ({filteredSales.length.toLocaleString()}건 / {totalQuantity.toLocaleString()} EA)
+                👤 {selectedBuyerFilter} 구매자의 내역만 조회 중입니다. ({filteredOrderCount.toLocaleString()}건 / {totalQuantity.toLocaleString()} EA)
               </span>
               <button
                 onClick={() => setSelectedBuyerFilter('ALL')}
