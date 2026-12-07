@@ -18,7 +18,17 @@ export default function DateSalesSearchModal({
   items,
   showPrice = false,
 }: DateSalesSearchModalProps) {
+  const [searchMode, setSearchMode] = useState<'day' | 'month' | 'year'>('day');
   const [selectedDate, setSelectedDate] = useState(initialDate);
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    if (initialDate && initialDate.length >= 7) return initialDate.slice(0, 7);
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [selectedYear, setSelectedYear] = useState(() => {
+    if (initialDate && initialDate.length >= 4) return initialDate.slice(0, 4);
+    return String(new Date().getFullYear());
+  });
   const [activeBrand, setActiveBrand] = useState<'ALL' | 'GiL' | 'KATO' | 'TOMIX'>('ALL');
   const [selectedBuyerFilter, setSelectedBuyerFilter] = useState<string>('ALL');
 
@@ -51,10 +61,34 @@ export default function DateSalesSearchModal({
     return item.unitPrice || 0;
   };
 
-  // Get all release (sale) transactions matching the date
+  // Collect available years from product release transactions for yearly lookup dropdown
+  const availableYears = useMemo(() => {
+    const years = new Set<string>();
+    const currentYear = String(new Date().getFullYear());
+    years.add(currentYear);
+    if (selectedYear) years.add(selectedYear);
+
+    items.forEach((item) => {
+      if (item.type !== 'product') return;
+      item.transactions.forEach((t) => {
+        if (t.type === 'release' && !t.isDiscarded && !t.isReturned) {
+          const dStr = getLocalDateString(t.date);
+          if (/^\d{4}/.test(dStr)) {
+            years.add(dStr.slice(0, 4));
+          }
+        }
+      });
+    });
+
+    return Array.from(years).sort((a, b) => b.localeCompare(a));
+  }, [items, selectedYear]);
+
+  // Get all release (sale) transactions matching the selected day / month / year
   const salesOnDate = useMemo(() => {
     const list: { item: Item; transaction: Transaction }[] = [];
-    if (!selectedDate) return list;
+    if (searchMode === 'day' && !selectedDate) return list;
+    if (searchMode === 'month' && !selectedMonth) return list;
+    if (searchMode === 'year' && !selectedYear) return list;
 
     items.forEach((item) => {
       // Must be a product
@@ -68,7 +102,14 @@ export default function DateSalesSearchModal({
             return;
           }
           const transDate = getLocalDateString(t.date);
-          if (transDate === selectedDate) {
+          const isMatched =
+            searchMode === 'day'
+              ? transDate === selectedDate
+              : searchMode === 'month'
+                ? transDate.startsWith(selectedMonth)
+                : transDate.startsWith(selectedYear);
+
+          if (isMatched) {
             const { userRemarks } = extractRemarksAndHistory(t);
             list.push({ 
               item, 
@@ -84,7 +125,7 @@ export default function DateSalesSearchModal({
 
     // Sort by transaction date/time
     return list.sort((a, b) => new Date(b.transaction.date).getTime() - new Date(a.transaction.date).getTime());
-  }, [items, selectedDate]);
+  }, [items, searchMode, selectedDate, selectedMonth, selectedYear]);
 
   // Filter by active brand/category and selected buyer
   const filteredSales = useMemo(() => {
@@ -156,6 +197,17 @@ export default function DateSalesSearchModal({
     return filteredSales.reduce((sum, s) => sum + s.transaction.quantity, 0);
   }, [filteredSales]);
 
+  const periodTag = searchMode === 'day' ? selectedDate : searchMode === 'month' ? selectedMonth : selectedYear;
+  const periodDisplayLabel = useMemo(() => {
+    if (searchMode === 'day') return selectedDate || '미지정';
+    if (searchMode === 'month') {
+      if (!selectedMonth || !selectedMonth.includes('-')) return selectedMonth || '미지정';
+      const [y, m] = selectedMonth.split('-');
+      return `${y}년 ${parseInt(m, 10)}월`;
+    }
+    return selectedYear ? `${selectedYear}년` : '미지정';
+  }, [searchMode, selectedDate, selectedMonth, selectedYear]);
+
   // Export to Excel (CSV with BOM)
   const handleExportExcel = () => {
     let csvContent = "\ufeff";
@@ -176,7 +228,7 @@ export default function DateSalesSearchModal({
       csvContent += row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',') + '\r\n';
     });
 
-    const filename = `판매내역_${selectedDate}_${activeBrand === 'ALL' ? '전체' : activeBrand}.csv`;
+    const filename = `판매내역_${periodTag}_${activeBrand === 'ALL' ? '전체' : activeBrand}.csv`;
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
@@ -210,14 +262,69 @@ export default function DateSalesSearchModal({
 
         {/* Filters and Inputs */}
         <div className="p-6 sm:p-10 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 w-full md:w-auto">
-            <label className="text-xs sm:text-sm font-black text-slate-500 uppercase tracking-widest">조회 날짜 선택</label>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="px-4 py-2 border-2 border-slate-100 rounded-xl focus:outline-none focus:border-indigo-400 font-bold text-sm bg-white shadow-sm"
-            />
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 w-full md:w-auto flex-wrap">
+            <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200/70">
+              {[
+                { key: 'day', label: '일별' },
+                { key: 'month', label: '월별' },
+                { key: 'year', label: '년별' },
+              ].map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => {
+                    setSearchMode(m.key as 'day' | 'month' | 'year');
+                    setSelectedBuyerFilter('ALL');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                    searchMode === m.key
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {searchMode === 'day' && (
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => {
+                  setSelectedDate(e.target.value);
+                  setSelectedBuyerFilter('ALL');
+                }}
+                className="px-4 py-2 border-2 border-slate-100 rounded-xl focus:outline-none focus:border-indigo-400 font-bold text-sm bg-white shadow-sm"
+              />
+            )}
+
+            {searchMode === 'month' && (
+              <input
+                type="month"
+                value={selectedMonth}
+                onChange={(e) => {
+                  setSelectedMonth(e.target.value);
+                  setSelectedBuyerFilter('ALL');
+                }}
+                className="px-4 py-2 border-2 border-slate-100 rounded-xl focus:outline-none focus:border-indigo-400 font-bold text-sm bg-white shadow-sm"
+              />
+            )}
+
+            {searchMode === 'year' && (
+              <select
+                value={selectedYear}
+                onChange={(e) => {
+                  setSelectedYear(e.target.value);
+                  setSelectedBuyerFilter('ALL');
+                }}
+                className="px-4 py-2 border-2 border-slate-100 rounded-xl focus:outline-none focus:border-indigo-400 font-bold text-sm bg-white shadow-sm cursor-pointer"
+              >
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>{y}년</option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -243,8 +350,10 @@ export default function DateSalesSearchModal({
           <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-6 bg-white p-4 sm:p-6 rounded-2xl border border-slate-100 shadow-sm">
             <div className="flex flex-wrap items-center gap-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100">
               <div className="pr-4">
-                <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">조회 일자</span>
-                <p className="text-sm sm:text-lg font-black text-slate-700">{selectedDate || '미지정'}</p>
+                <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">
+                  {searchMode === 'day' ? '조회 일자' : searchMode === 'month' ? '조회 월' : '조회 연도'}
+                </span>
+                <p className="text-sm sm:text-lg font-black text-slate-700">{periodDisplayLabel}</p>
               </div>
               <div className="sm:pl-4 pr-4">
                 <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">브랜드 필터</span>
@@ -274,7 +383,9 @@ export default function DateSalesSearchModal({
               {showPrice && (
                 <>
                   <div className="sm:pl-4 pt-2 sm:pt-0">
-                    <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider block">날짜별 총 판매금액</span>
+                    <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider block">
+                      {searchMode === 'day' ? '일별 총 판매금액' : searchMode === 'month' ? '월별 총 판매금액' : '년별 총 판매금액'}
+                    </span>
                     <p className="text-sm sm:text-lg font-black text-emerald-600 whitespace-nowrap">
                       {totalSalesAmountOnDate.toLocaleString()} 원
                     </p>

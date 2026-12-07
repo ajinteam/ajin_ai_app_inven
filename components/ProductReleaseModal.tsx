@@ -89,14 +89,62 @@ const ProductReleaseModal: React.FC<ProductReleaseModalProps> = ({ items, allUse
     return `${yyyy}-${mm}-${dd}`;
   });
 
-  // Extract unique past buyers (Name + ID combinations), retaining the most recent phone, address, and date
+  // Extract unique past buyers (Name + ID combinations), linking missing-ID records with same Name + phone/address,
+  // and retaining only the most recent phone, address, and date per buyer
   const buyerHistory = useMemo(() => {
+    const normalizeAddr = (addr?: string) => {
+      if (!addr) return '';
+      return addr.replace(/[\s\-_,()]/g, '').toLowerCase();
+    };
+    const toTime = (dateStr?: string) => {
+      if (!dateStr) return 0;
+      const ms = new Date(dateStr).getTime();
+      return isNaN(ms) ? 0 : ms;
+    };
+
+    // Pass 1: Build lookup from (name + phone) and (name + address) -> most recent userId
+    const phoneToUserId = new Map<string, { uid: string; time: number }>();
+    const addrToUserId = new Map<string, { uid: string; time: number }>();
+
+    items.forEach(item => {
+      item.transactions?.forEach(t => {
+        if (t.type === 'release' && !t.isDiscarded && !t.isReturned) {
+          const name = (t.customerName || '').trim();
+          const uid = (t.userId || '').trim();
+          if (!name || !uid) return;
+          if (name === '대천' || name === '대천공장' || name === '대천AS' || name === '대천폐기') return;
+
+          const tTime = Math.max(toTime(t.date), toTime(t.customerUpdatedDate));
+          const phoneDigits = (t.phoneNumber || '').replace(/\D/g, '');
+          const normAddr = normalizeAddr(t.address);
+
+          if (phoneDigits.length >= 7) {
+            const pKey = `${name.toLowerCase()}::${phoneDigits}`;
+            const prev = phoneToUserId.get(pKey);
+            if (!prev || tTime >= prev.time) {
+              phoneToUserId.set(pKey, { uid, time: tTime });
+            }
+          }
+          if (normAddr.length >= 8) {
+            const aKey = `${name.toLowerCase()}::${normAddr.slice(0, 25)}`;
+            const prev = addrToUserId.get(aKey);
+            if (!prev || tTime >= prev.time) {
+              addrToUserId.set(aKey, { uid, time: tTime });
+            }
+          }
+        }
+      });
+    });
+
+    // Pass 2: Group strictly by Name + resolved ID (or Name + phone/addr when no ID exists), keeping most recent info
     const map = new Map<string, {
       buyerName: string;
       buyerId: string;
       buyerPhone: string;
       buyerAddress: string;
       lastDate: string;
+      lastDateMs: number;
+      lastEffectiveMs: number;
       count: number;
     }>();
 
@@ -104,37 +152,66 @@ const ProductReleaseModal: React.FC<ProductReleaseModalProps> = ({ items, allUse
       item.transactions?.forEach(t => {
         if (t.type === 'release' && !t.isDiscarded && !t.isReturned) {
           const name = (t.customerName || '').trim();
-          const uid = (t.userId || '').trim();
-          if (!name && !uid) return;
+          const rawUid = (t.userId || '').trim();
+          if (!name && !rawUid) return;
           if (name === '대천' || name === '대천공장' || name === '대천AS' || name === '대천폐기') return;
 
-          // Distinct key per name + userId pair so identical names with different IDs remain distinct
-          const key = `${name.toLowerCase()}___${uid.toLowerCase()}`;
+          const phoneDigits = (t.phoneNumber || '').replace(/\D/g, '');
+          const normAddr = normalizeAddr(t.address);
+
+          let resolvedUid = rawUid;
+          if (!resolvedUid && name) {
+            if (phoneDigits.length >= 7) {
+              resolvedUid = phoneToUserId.get(`${name.toLowerCase()}::${phoneDigits}`)?.uid || '';
+            }
+            if (!resolvedUid && normAddr.length >= 8) {
+              resolvedUid = addrToUserId.get(`${name.toLowerCase()}::${normAddr.slice(0, 25)}`)?.uid || '';
+            }
+          }
+
+          let key = '';
+          if (resolvedUid) {
+            key = `${name.toLowerCase()}___ID:${resolvedUid.toLowerCase()}`;
+          } else if (phoneDigits.length >= 7) {
+            key = `${name.toLowerCase()}___PHONE:${phoneDigits}`;
+          } else if (normAddr.length >= 8) {
+            key = `${name.toLowerCase()}___ADDR:${normAddr.slice(0, 25)}`;
+          } else {
+            key = `${name.toLowerCase()}___NOID`;
+          }
+
           const existing = map.get(key);
           const tDate = t.date || '';
+          const dateMs = toTime(tDate);
+          const effectiveMs = Math.max(dateMs, toTime(t.customerUpdatedDate));
 
           if (!existing) {
             map.set(key, {
               buyerName: name,
-              buyerId: uid,
+              buyerId: resolvedUid,
               buyerPhone: (t.phoneNumber || '').trim(),
               buyerAddress: (t.address || '').trim(),
               lastDate: tDate,
+              lastDateMs: dateMs,
+              lastEffectiveMs: effectiveMs,
               count: 1
             });
           } else {
             existing.count += 1;
-            const isMoreRecent = !existing.lastDate || new Date(tDate).getTime() >= new Date(existing.lastDate).getTime();
-            if (isMoreRecent) {
+            if (dateMs >= existing.lastDateMs) {
               existing.lastDate = tDate;
+              existing.lastDateMs = dateMs;
+            }
+            if (effectiveMs >= existing.lastEffectiveMs) {
+              existing.lastEffectiveMs = effectiveMs;
               if ((t.phoneNumber || '').trim()) {
                 existing.buyerPhone = (t.phoneNumber || '').trim();
               }
               if ((t.address || '').trim()) {
                 existing.buyerAddress = (t.address || '').trim();
               }
-              if (name && !existing.buyerName) existing.buyerName = name;
-              if (uid && !existing.buyerId) existing.buyerId = uid;
+              if (name) existing.buyerName = name;
+              if (resolvedUid) existing.buyerId = resolvedUid;
             } else {
               if (!existing.buyerPhone && (t.phoneNumber || '').trim()) {
                 existing.buyerPhone = (t.phoneNumber || '').trim();
@@ -148,7 +225,10 @@ const ProductReleaseModal: React.FC<ProductReleaseModalProps> = ({ items, allUse
       });
     });
 
-    return Array.from(map.values()).sort((a, b) => new Date(b.lastDate).getTime() - new Date(a.lastDate).getTime());
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.lastDateMs !== a.lastDateMs) return b.lastDateMs - a.lastDateMs;
+      return b.lastEffectiveMs - a.lastEffectiveMs;
+    });
   }, [items]);
 
   // Autocomplete UI state
@@ -170,19 +250,32 @@ const ProductReleaseModal: React.FC<ProductReleaseModalProps> = ({ items, allUse
   const handleApplySmartOrder = (parsed?: ParsedOrderInfo) => {
     const target = parsed || parsedSmartOrder;
     if (!target) return;
-    setCustomerInfo(prev => ({
-      ...prev,
-      name: target.name || prev.name,
-      userId: target.userId || prev.userId,
-      phone: target.phone || prev.phone,
-      address: target.address || prev.address
-    }));
+    setCustomerInfo(prev => {
+      let nextRemarks = prev.remarks;
+      if (target.differentRecipientNotice) {
+        const existing = prev.remarks.trim();
+        if (!existing) {
+          nextRemarks = target.differentRecipientNotice;
+        } else if (!existing.includes(target.differentRecipientNotice)) {
+          nextRemarks = `${existing} / ${target.differentRecipientNotice}`;
+        }
+      }
+      return {
+        ...prev,
+        name: target.name || prev.name,
+        userId: target.userId || prev.userId,
+        phone: target.phone || prev.phone,
+        address: target.address || prev.address,
+        remarks: nextRemarks
+      };
+    });
     setShowSmartPasteModal(false);
     setSmartPasteText('');
     setSmartPasteStatus(null);
     const buyerDisplayName = target.name || '주문자';
     const buyerDisplayId = target.userId ? ` (${target.userId})` : '';
-    setAutoFilledNotice(`${buyerDisplayName}${buyerDisplayId} 주문정보가 자동 입력되었습니다.`);
+    const recipientSuffix = target.differentRecipientNotice ? ` · 비고에 '${target.differentRecipientNotice}' 입력됨` : '';
+    setAutoFilledNotice(`${buyerDisplayName}${buyerDisplayId} 주문정보가 자동 입력되었습니다.${recipientSuffix}`);
     setTimeout(() => {
       setAutoFilledNotice(null);
     }, 4500);
@@ -930,7 +1023,7 @@ const ProductReleaseModal: React.FC<ProductReleaseModalProps> = ({ items, allUse
                 <textarea
                   value={smartPasteText}
                   onChange={e => setSmartPasteText(e.target.value)}
-                  placeholder={`네이버 스마트스토어 주문 상세 화면 전체를 복사(Ctrl+A -> Ctrl+C)한 후 여기에 붙여넣으세요 (Ctrl+V).\n\n[자동 감지 항목]\n• 대상자/고객명 (수취인명 또는 구매자명)\n• 아이디 (구매자 ID)\n• 연락처 (010-XXXX-XXXX / 2개인 경우 'A / B'로 자동 병합)\n• 배송지 주소 (2줄 이상 상세주소/건물명도 사이 띄움 후 전체 연결 입력)`}
+                  placeholder={`네이버 스마트스토어 주문 상세 화면 전체를 복사(Ctrl+A -> Ctrl+C)한 후 여기에 붙여넣으세요 (Ctrl+V).\n\n[자동 감지 항목]\n• 대상자/고객명 (구매자명 우선, 수취인이 다르면 비고에 '수취인 : 이름' 자동 입력)\n• 아이디 (구매자 ID)\n• 연락처 (010/050 등 · 2개인 경우 'A / B'로 자동 병합)\n• 배송지 주소 (2줄 이상 상세주소/건물명도 사이 띄움 후 전체 연결 입력)`}
                   rows={6}
                   autoFocus
                   className="w-full p-3.5 bg-slate-50 border-2 border-slate-200 focus:border-indigo-500 rounded-xl font-mono text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 outline-none transition-all resize-none"
@@ -995,6 +1088,15 @@ const ProductReleaseModal: React.FC<ProductReleaseModalProps> = ({ items, allUse
                         {parsedSmartOrder.address || '(배송지 없음/미입력)'}
                       </p>
                     </div>
+
+                    {parsedSmartOrder.differentRecipientNotice && (
+                      <div className="bg-amber-50 p-2.5 rounded-xl border border-amber-200 sm:col-span-2 flex items-center justify-between text-xs text-amber-900">
+                        <span className="font-bold">📝 구매자 ≠ 수취인 감지 (비고 자동 표기)</span>
+                        <span className="font-black bg-amber-100 px-2.5 py-0.5 rounded-lg border border-amber-300 text-amber-900">
+                          {parsedSmartOrder.differentRecipientNotice}
+                        </span>
+                      </div>
+                    )}
 
                     {parsedSmartOrder.productName && (
                       <div className="bg-emerald-50/80 p-2.5 rounded-xl border border-emerald-200 sm:col-span-2 flex items-center justify-between text-xs text-emerald-900">

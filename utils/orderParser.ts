@@ -5,7 +5,10 @@
  */
 
 export interface ParsedOrderInfo {
-  name: string;        // 수취인명 우선, 구매자명 대체
+  name: string;        // 구매자명 우선 (구매자와 수취인이 다르면 대상자=구매자), 구매자명 없을 때 수취인명
+  buyerName?: string;  // 구매자명 (원본)
+  recipientName?: string; // 수취인명 (원본)
+  differentRecipientNotice?: string; // 구매자 !== 수취인일 때 "수취인 : 수취인명"
   userId: string;      // 구매자 ID
   phone: string;       // 연락처 (2개일 경우 "A / B" 형식)
   address: string;     // 배송지 주소 (2줄 이상일 경우 한 칸 띄움 후 연결)
@@ -277,11 +280,11 @@ export function parseSmartOrderText(raw: string): ParsedOrderInfo {
 
   // 2. Fallback regex patterns across full text
   if (!recipientName) {
-    const m = text.match(/(?:수취인명|수취인|받는사람|받는분)[\s:\t]+([^\r\n\t]+)/i);
+    const m = text.match(/(?:수취인명|수취인(?!\s*(?:연락처|전화|주소|정보))|받는사람|받는분)[\s:\t]+([^\r\n\t]+)/i);
     if (m && m[1] && !isKnownLabel(m[1].trim())) recipientName = m[1].trim();
   }
   if (!buyerName) {
-    const m = text.match(/(?:구매자명|구매자|주문자명|주문자)[\s:\t]+([^\r\n\t]+)/i);
+    const m = text.match(/(?:구매자명|구매자(?!\s*(?:ID|아이디|연락처|전화|주소|정보))|주문자명|주문자(?!\s*(?:ID|아이디|연락처|전화|주소|정보)))[\s:\t]+([^\r\n\t]+)/i);
     if (m && m[1] && !isKnownLabel(m[1].trim())) buyerName = m[1].trim();
   }
   if (!buyerId) {
@@ -371,11 +374,22 @@ export function parseSmartOrderText(raw: string): ParsedOrderInfo {
     finalAddress = finalAddress.replace(/^정보\s*/, '').trim();
   }
 
-  // 6. Determine final recipient name
-  const finalName = (recipientName || buyerName || '').trim();
+  // 6. Determine final target name (buyerName takes priority; if buyer !== recipient, note recipient in remarks)
+  const cleanBuyer = buyerName.trim();
+  const cleanRecipient = recipientName.trim();
+  const isDifferentRecipient = Boolean(
+    cleanBuyer &&
+    cleanRecipient &&
+    cleanBuyer.replace(/\s+/g, '') !== cleanRecipient.replace(/\s+/g, '')
+  );
+  const finalName = cleanBuyer || cleanRecipient || '';
+  const differentRecipientNotice = isDifferentRecipient ? `수취인 : ${cleanRecipient}` : undefined;
 
   return {
     name: finalName,
+    buyerName: cleanBuyer || undefined,
+    recipientName: cleanRecipient || undefined,
+    differentRecipientNotice,
     userId: (buyerId || '').trim(),
     phone: finalPhone,
     address: finalAddress,
@@ -384,7 +398,7 @@ export function parseSmartOrderText(raw: string): ParsedOrderInfo {
     quantity: quantity || undefined,
     memo: memo || undefined,
     rawMatched: {
-      nameLabel: recipientName ? '수취인명' : (buyerName ? '구매자명' : undefined),
+      nameLabel: cleanBuyer ? '구매자명' : (cleanRecipient ? '수취인명' : undefined),
       hasId: Boolean(buyerId),
       hasPhone: Boolean(finalPhone),
       hasAddress: Boolean(finalAddress)
