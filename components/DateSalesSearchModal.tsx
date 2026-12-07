@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import type { Item, Transaction } from '../types';
 import { CloseIcon, DownloadIcon } from './icons';
 import { extractRemarksAndHistory } from '../utils/historyUtils';
@@ -32,16 +32,27 @@ export default function DateSalesSearchModal({
   const [activeBrand, setActiveBrand] = useState<'ALL' | 'GiL' | 'KATO' | 'TOMIX'>('ALL');
   const [selectedBuyerFilter, setSelectedBuyerFilter] = useState<string>('ALL');
 
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+
+  // Reset table scroll to top when period or filters change
+  useEffect(() => {
+    if (tableScrollRef.current) {
+      tableScrollRef.current.scrollTop = 0;
+    }
+  }, [searchMode, selectedDate, selectedMonth, selectedYear, activeBrand, selectedBuyerFilter]);
+
   // Parse transaction date to local YYYY-MM-DD
   const getLocalDateString = (isoOrStr: string) => {
     if (!isoOrStr) return '';
     try {
       if (isoOrStr.includes('T')) {
         const date = new Date(isoOrStr);
-        const yyyy = date.getFullYear();
-        const mm = String(date.getMonth() + 1).padStart(2, '0');
-        const dd = String(date.getDate()).padStart(2, '0');
-        return `${yyyy}-${mm}-${dd}`;
+        if (!isNaN(date.getTime())) {
+          const yyyy = date.getFullYear();
+          const mm = String(date.getMonth() + 1).padStart(2, '0');
+          const dd = String(date.getDate()).padStart(2, '0');
+          return `${yyyy}-${mm}-${dd}`;
+        }
       }
       const match = isoOrStr.match(/^(\d{4}-\d{2}-\d{2})/);
       if (match) return match[1];
@@ -143,18 +154,38 @@ export default function DateSalesSearchModal({
     return list;
   }, [salesOnDate, activeBrand, selectedBuyerFilter]);
 
-  // List all unique buyers for the brand under selected date (before applying buyer filter itself)
+  // List all unique buyers (with transaction counts) for the brand under selected period
   const allBuyers = useMemo(() => {
     const baseList = activeBrand === 'ALL'
       ? salesOnDate
       : salesOnDate.filter(
           (sale) => sale.item.category?.toUpperCase() === activeBrand.toUpperCase()
         );
-    const buyers = baseList
-      .map((s) => s.transaction.customerName?.trim())
-      .filter(Boolean) as string[];
-    return Array.from(new Set(buyers)).sort();
+    const map = new Map<string, { name: string; count: number; qty: number }>();
+    baseList.forEach((s) => {
+      const name = s.transaction.customerName?.trim();
+      if (!name) return;
+      const existing = map.get(name);
+      if (existing) {
+        existing.count += 1;
+        existing.qty += s.transaction.quantity;
+      } else {
+        map.set(name, { name, count: 1, qty: s.transaction.quantity });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
   }, [salesOnDate, activeBrand]);
+
+  const periodTotalQuantity = useMemo(() => {
+    return salesOnDate.reduce((sum, s) => sum + s.transaction.quantity, 0);
+  }, [salesOnDate]);
+
+  const periodUniqueBuyersCount = useMemo(() => {
+    const names = salesOnDate
+      .map((s) => s.transaction.customerName?.trim())
+      .filter(Boolean);
+    return new Set(names).size;
+  }, [salesOnDate]);
 
   const uniqueBuyersCount = useMemo(() => {
     const names = filteredSales
@@ -341,6 +372,20 @@ export default function DateSalesSearchModal({
                 {brand === 'ALL' ? '전체 브랜드' : brand}
               </button>
             ))}
+
+            {/* Buyer select for quick access on mobile & desktop */}
+            <select
+              value={selectedBuyerFilter}
+              onChange={(e) => setSelectedBuyerFilter(e.target.value)}
+              className="md:hidden px-3 py-2 border-2 border-slate-200 bg-white text-slate-700 rounded-xl text-xs font-black focus:outline-none focus:border-indigo-500 cursor-pointer max-w-[180px] truncate shadow-sm"
+            >
+              <option value="ALL">👤 전체 구매자 ({allBuyers.length}명)</option>
+              {allBuyers.map((buyer) => (
+                <option key={buyer.name} value={buyer.name}>
+                  {buyer.name} ({buyer.count}건)
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -359,11 +404,24 @@ export default function DateSalesSearchModal({
                 <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">브랜드 필터</span>
                 <p className="text-sm sm:text-lg font-black text-slate-700">{activeBrand === 'ALL' ? '전체' : activeBrand}</p>
               </div>
+              <div className="sm:pl-4 pt-2 sm:pt-0 pr-4">
+                <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider block">
+                  {searchMode === 'day' ? '일별 전체 (동일인 포함)' : searchMode === 'month' ? '월별 전체 (동일인 포함)' : '년별 전체 (동일인 포함)'}
+                </span>
+                <p className="text-sm sm:text-lg font-black text-slate-800 whitespace-nowrap">
+                  {salesOnDate.length.toLocaleString()}건 · {periodTotalQuantity.toLocaleString()} EA{' '}
+                  <span className="text-xs sm:text-sm font-bold text-slate-500">
+                    (구매자 {periodUniqueBuyersCount.toLocaleString()}명)
+                  </span>
+                </p>
+              </div>
               <div className="sm:pl-4 pt-2 sm:pt-0">
-                <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider block">총 판매 수량</span>
+                <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider block">
+                  {activeBrand !== 'ALL' || selectedBuyerFilter !== 'ALL' ? '선택 조건 판매 내역' : '총 판매 수량'}
+                </span>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <p className="text-sm sm:text-lg font-black text-indigo-600 whitespace-nowrap">
-                    {totalQuantity.toLocaleString()} EA ({uniqueBuyersCount}명)
+                    {filteredSales.length.toLocaleString()}건 · {totalQuantity.toLocaleString()} EA ({uniqueBuyersCount}명)
                   </p>
                   {codeSalesData.length > 0 && (
                     <div className="flex flex-wrap gap-1 items-center ml-2 border-l border-slate-200 pl-3">
@@ -415,7 +473,7 @@ export default function DateSalesSearchModal({
           {selectedBuyerFilter !== 'ALL' && (
             <div className="mb-4 flex items-center gap-2 bg-indigo-50 border border-indigo-100/50 px-4 py-2 rounded-xl animate-fade-in">
               <span className="text-xs font-black text-indigo-800 flex items-center gap-1.5">
-                👤 {selectedBuyerFilter} 구매자의 내역만 조회 중입니다.
+                👤 {selectedBuyerFilter} 구매자의 내역만 조회 중입니다. ({filteredSales.length.toLocaleString()}건 / {totalQuantity.toLocaleString()} EA)
               </span>
               <button
                 onClick={() => setSelectedBuyerFilter('ALL')}
@@ -427,14 +485,14 @@ export default function DateSalesSearchModal({
           )}
 
           {/* Mobile List View (only on small screens) */}
-          <div className="block md:hidden space-y-3 pr-1">
+          <div key={`mobile_${searchMode}_${periodTag}_${activeBrand}_${selectedBuyerFilter}`} className="block md:hidden space-y-3 pr-1">
             {filteredSales.length === 0 ? (
               <div className="py-20 text-center text-slate-300 font-black uppercase tracking-widest italic text-sm">
                 해당 조건의 판매 데이터가 존재하지 않습니다
               </div>
             ) : (
-              filteredSales.map(({ item, transaction }) => (
-                <div key={transaction.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm space-y-3">
+              filteredSales.map(({ item, transaction }, idx) => (
+                <div key={`m_${item.id}_${transaction.id || ''}_${transaction.serialNumber || ''}_${idx}`} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm space-y-3">
                   <div className="flex justify-between items-start">
                     <div>
                       <span className="px-2 py-0.5 bg-indigo-50 text-indigo-600 rounded text-[9px] font-black uppercase tracking-wider border border-indigo-100">
@@ -523,9 +581,9 @@ export default function DateSalesSearchModal({
 
           {/* Table Container (Large Screens) */}
           <div className="hidden md:flex flex-col flex-grow border border-slate-100 rounded-2xl overflow-hidden bg-white shadow-sm">
-            <div className="overflow-x-auto overflow-y-auto flex-grow scrollbar-hide">
+            <div ref={tableScrollRef} className="overflow-x-auto overflow-y-auto flex-grow scrollbar-hide">
               <table className="w-full text-left min-w-[700px] border-collapse">
-                <thead className="text-[10px] sm:text-xs text-slate-400 uppercase bg-slate-50/50 border-b border-slate-100 font-black tracking-wider sm:tracking-[0.15em] sticky top-0 z-10">
+                <thead className="text-[10px] sm:text-xs text-slate-400 uppercase bg-slate-50 border-b border-slate-200 font-black tracking-wider sm:tracking-[0.15em] sticky top-0 z-10 shadow-[0_1px_0_0_rgba(226,232,240,1)]">
                   <tr>
                     <th className="px-6 py-4">판매 날짜 / 시간</th>
                     <th className="px-6 py-4">브랜드</th>
@@ -537,11 +595,11 @@ export default function DateSalesSearchModal({
                         <select
                           value={selectedBuyerFilter}
                           onChange={(e) => setSelectedBuyerFilter(e.target.value)}
-                          className="px-2 py-1 border-2 border-slate-200/80 bg-white text-slate-700 rounded-lg text-[10px] font-black tracking-normal uppercase focus:outline-none focus:border-indigo-500 cursor-pointer max-w-[130px] truncate shadow-sm transition-all hover:border-indigo-300"
+                          className="px-2 py-1 border-2 border-slate-200/80 bg-white text-slate-700 rounded-lg text-[10px] font-black tracking-normal uppercase focus:outline-none focus:border-indigo-500 cursor-pointer max-w-[160px] truncate shadow-sm transition-all hover:border-indigo-300"
                         >
-                          <option value="ALL">👤 전체 구매자</option>
+                          <option value="ALL">👤 전체 구매자 ({allBuyers.length}명)</option>
                           {allBuyers.map(buyer => (
-                            <option key={buyer} value={buyer}>{buyer}</option>
+                            <option key={buyer.name} value={buyer.name}>{buyer.name} ({buyer.count}건)</option>
                           ))}
                         </select>
                       </div>
@@ -551,7 +609,7 @@ export default function DateSalesSearchModal({
                     <th className="px-6 py-4 text-right">수량</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-50">
+                <tbody key={`desktop_${searchMode}_${periodTag}_${activeBrand}_${selectedBuyerFilter}`} className="divide-y divide-slate-50">
                   {filteredSales.length === 0 ? (
                     <tr>
                       <td colSpan={showPrice ? 8 : 6} className="px-6 py-20 text-center text-slate-300 font-black uppercase tracking-widest italic text-base sm:text-xl">
@@ -559,8 +617,8 @@ export default function DateSalesSearchModal({
                       </td>
                     </tr>
                   ) : (
-                    filteredSales.map(({ item, transaction }) => (
-                      <tr key={transaction.id} className="hover:bg-slate-50/50 transition-colors">
+                    filteredSales.map(({ item, transaction }, idx) => (
+                      <tr key={`d_${item.id}_${transaction.id || ''}_${transaction.serialNumber || ''}_${idx}`} className="hover:bg-slate-50/50 transition-colors">
                         <td className="px-6 py-4 font-mono font-bold text-slate-500 text-xs">
                           <div>{getLocalDateString(transaction.date)}</div>
                           <div className="text-[10px] text-slate-400 mt-0.5">
