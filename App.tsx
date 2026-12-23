@@ -64,6 +64,22 @@ const App: React.FC = () => {
   const [loginPassword, setLoginPassword] = useState('');
   const [activeTab, setActiveTab] = useState<'part' | 'product' | 'return'>('part');
   const [activeProductSubCategory, setActiveProductSubCategory] = useState<'ALL' | 'GiL' | 'KATO' | 'TOMIX' | 'SOLDOUT'>('ALL');
+  const [codeSortOrder, setCodeSortOrder] = useState<'asc' | 'desc'>(() => {
+    try {
+      const saved = localStorage.getItem('inventory_code_sort_order');
+      return saved === 'desc' ? 'desc' : 'asc';
+    } catch {
+      return 'asc';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('inventory_code_sort_order', codeSortOrder);
+    } catch {
+      // ignore storage errors
+    }
+  }, [codeSortOrder]);
   
   const [items, setItems] = useState<Item[]>(() => {
     try {
@@ -948,8 +964,11 @@ const App: React.FC = () => {
           )
         );
         return false;
+    }).sort((a, b) => {
+      const cmp = (a.code || '').localeCompare(b.code || '', undefined, { numeric: true, sensitivity: 'base' });
+      return codeSortOrder === 'asc' ? cmp : -cmp;
     });
-  }, [items, searchTerm, activeTab, activeProductSubCategory]);
+  }, [items, searchTerm, activeTab, activeProductSubCategory, codeSortOrder]);
 
   const exportToExcel = () => {
     let csvContent = "\ufeff";
@@ -1374,7 +1393,20 @@ const App: React.FC = () => {
               <table className="w-full text-left min-w-[600px] lg:min-w-0">
               <thead className="text-[10px] sm:text-sm text-slate-400 uppercase bg-slate-50/50 border-b border-slate-100 font-black tracking-widest sm:tracking-[0.2em]">
                 <tr>
-                  <th className="px-4 sm:px-10 py-4 sm:py-7">품목 코드</th>
+                  <th className="px-4 sm:px-10 py-4 sm:py-7">
+                    <button
+                      type="button"
+                      onClick={() => setCodeSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')}
+                      className="inline-flex items-center gap-1.5 uppercase tracking-widest sm:tracking-[0.2em] hover:text-indigo-600 transition-colors cursor-pointer select-none group"
+                      title={codeSortOrder === 'asc' ? '품목 코드 오름차순 (클릭 시 내림차순)' : '품목 코드 내림차순 (클릭 시 오름차순)'}
+                    >
+                      <span>품목 코드</span>
+                      <span className="inline-flex flex-col leading-none text-[8px] sm:text-[9px] ml-0.5">
+                        <span className={codeSortOrder === 'asc' ? 'text-indigo-600' : 'text-slate-300 group-hover:text-slate-400'}>▲</span>
+                        <span className={codeSortOrder === 'desc' ? 'text-indigo-600' : 'text-slate-300 group-hover:text-slate-400'}>▼</span>
+                      </span>
+                    </button>
+                  </th>
                   <th className="px-4 sm:px-10 py-4 sm:py-7">품명 / 제품명</th>
                   {activeTab === 'part' ? (
                     <th className="px-4 sm:px-10 py-4 sm:py-7">도번</th>
